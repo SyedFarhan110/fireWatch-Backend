@@ -6,6 +6,7 @@ from app.services.detection import detect_fire
 from app.services.intensity import calculate_fire_intensity
 from app.services.trend import TrendAnalyzer
 from app.services.direction import calculate_direction, DIRECTION_HISTORY
+from app.services.fire_nature import FireNatureAnalyzer, fire_nature_label
 from app.core.model_loader import load_model_instance   # ← factory, not global
 from app.core.config import MAX_HISTORY, STREAM_TIMEOUT, STREAM_CONNECT_RETRIES
 from app.utils.logger import get_logger
@@ -29,6 +30,9 @@ class StreamProcessor:
         self.trend_analyzer = TrendAnalyzer(MAX_HISTORY)
         self.cx_history = deque(maxlen=DIRECTION_HISTORY)
         self.cy_history = deque(maxlen=DIRECTION_HISTORY)
+
+        # ── Stateful consecutive-frame fire nature classifier ──
+        self.fire_nature_analyzer = FireNatureAnalyzer()
 
         self.latest_result = {}
         self.latest_frame = None
@@ -130,6 +134,16 @@ class StreamProcessor:
 
                 direction_data = calculate_direction(self.cx_history, self.cy_history)
 
+                # ── Classify fire nature via consecutive-frame analysis ──
+                fire_detected_flag = intensity_data["level_score"] > 0
+                nature = self.fire_nature_analyzer.update(
+                    fire_detected=fire_detected_flag,
+                    intensity_data=intensity_data,
+                    direction_data=direction_data,
+                    trend=trend,
+                )
+                nature_label = fire_nature_label(nature)
+
                 # Annotate frame
                 annotated_frame = frame.copy()
                 for det in detections:
@@ -148,6 +162,7 @@ class StreamProcessor:
                     f"Trend: {trend}",
                     f"Direction: {direction_data['direction']}",
                     f"Zone: {direction_data['zone']}",
+                    f"Nature: {nature_label}",
                 ]):
                     cv2.putText(annotated_frame, text, (10, 28 + i * 26),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
@@ -156,6 +171,8 @@ class StreamProcessor:
                     "frame": self.frame_count,
                     "cam_id": self.cam_id,
                     "fire_detected": intensity_data["level_score"] > 0,
+                    "fire_nature": nature,           # "static_fire" | "dynamic_fire" | None
+                    "fire_nature_label": nature_label,  # Human-readable label
                     "intensity": intensity_data,
                     "trend": trend,
                     "direction": direction_data,

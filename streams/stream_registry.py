@@ -84,8 +84,14 @@ def get_stream_result(stream_id):
     intensity = result.get("intensity", "N/A")
     trend = result.get("trend", "N/A")
 
+    nature = result.get("fire_nature")          # "static_fire" | "dynamic_fire" | None
+    nature_label = result.get("fire_nature_label", "No Fire ✅")
+
     if fire:
-        logger.warning(f"🔥 [FIRE] cam={stream_id} | frame={frame} | intensity={intensity} | trend={trend}")
+        logger.warning(
+            f"🔥 [FIRE] cam={stream_id} | frame={frame} | nature={nature} "
+            f"| intensity={intensity} | trend={trend}"
+        )
     else:
         logger.info(f"✅ [CLEAR] cam={stream_id} | frame={frame} | intensity={intensity} | trend={trend}")
 
@@ -94,7 +100,9 @@ def get_stream_result(stream_id):
         "cam_id": stream_id,
         "fire_summary": {
             "fire_detected": fire,
-            "verdict": "🔥 FIRE DETECTED" if fire else "✅ No fire detected",
+            "fire_nature": nature,
+            "fire_nature_label": nature_label,
+            "verdict": nature_label if fire else "✅ No fire detected",
             "intensity": intensity,
             "trend": trend,
         }
