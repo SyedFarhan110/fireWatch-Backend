@@ -7,6 +7,7 @@ from app.services.intensity import calculate_fire_intensity
 from app.services.trend import TrendAnalyzer
 from app.services.direction import calculate_direction, DIRECTION_HISTORY
 from app.services.fire_nature import FireNatureAnalyzer, fire_nature_label
+from app.services.flammable_service import FlammableDetector
 from app.core.model_loader import load_model_instance   # ← factory, not global
 from app.core.config import MAX_HISTORY, STREAM_TIMEOUT, STREAM_CONNECT_RETRIES
 from app.utils.logger import get_logger
@@ -33,6 +34,9 @@ class StreamProcessor:
 
         # ── Stateful consecutive-frame fire nature classifier ──
         self.fire_nature_analyzer = FireNatureAnalyzer()
+
+        # ── Background Flammable Objects Detector (YOLOv11n) ──
+        self.flammable_detector = FlammableDetector(cam_id=cam_id, interval_seconds=2)
 
         self.latest_result = {}
         self.latest_frame = None
@@ -117,6 +121,10 @@ class StreamProcessor:
                 eof_count = 0
 
                 self.frame_count += 1
+                
+                # ── Feed frame to background Flammable Detector ──
+                self.flammable_detector.update_frame(frame)
+
                 if self.frame_skip > 0 and self.frame_count % self.frame_skip != 0:
                     continue
 
@@ -143,6 +151,9 @@ class StreamProcessor:
                     trend=trend,
                 )
                 nature_label = fire_nature_label(nature)
+                
+                # ── Flammable objects detection (from background YOLO) ──
+                has_flammable, flammable_objs = self.flammable_detector.get_latest()
 
                 # Annotate frame
                 annotated_frame = frame.copy()
@@ -163,9 +174,12 @@ class StreamProcessor:
                     f"Direction: {direction_data['direction']}",
                     f"Zone: {direction_data['zone']}",
                     f"Nature: {nature_label}",
+                    f"Flammables: {', '.join(flammable_objs) if has_flammable else 'None'}",
                 ]):
+                    # If flammables are detected, make the text color orange/red, otherwise green
+                    color = (0, 165, 255) if (has_flammable and "Flammables" in text) else (0, 255, 0)
                     cv2.putText(annotated_frame, text, (10, 28 + i * 26),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
 
                 result = {
                     "frame": self.frame_count,
@@ -177,7 +191,9 @@ class StreamProcessor:
                     "trend": trend,
                     "direction": direction_data,
                     "detections": detections,
-                    "detection_count": len(detections)
+                    "detection_count": len(detections),
+                    "has_flammable": has_flammable,
+                    "flammable_objects": flammable_objs
                 }
 
                 with self.lock:
@@ -206,11 +222,13 @@ class StreamProcessor:
         self.thread = threading.Thread(target=self.process_stream)
         self.thread.daemon = True
         self.thread.start()
+        self.flammable_detector.start()
         logger.info(f"[{self.cam_id}] ✅ Producer thread started")
         return True
 
     def stop(self):
         self.running = False
+        self.flammable_detector.stop()
         self.new_result_event.set()
         logger.info(f"[{self.cam_id}] Stopping stream")
 
